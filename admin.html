@@ -802,6 +802,132 @@
     .uc-tile .lbl { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
     .uc-tile .val { font-size: 23px; font-weight: 800; margin: 6px 0 11px; }
 
+    /* USER ACTIVITY COMPARISON BARS */
+    .act-pair {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .act-side {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      min-width: 0;
+    }
+    .act-side.dep { border-left: 3.5px solid var(--accent); }
+    .act-side.with { border-left: 3.5px solid var(--amber); }
+    .act-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+    }
+    .act-val {
+      font-size: 20px;
+      font-weight: 800;
+      margin: 5px 0 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .act-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 9px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .act-track {
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-3);
+      overflow: hidden;
+    }
+    .act-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+    .act-fill.dep { background: linear-gradient(90deg, #0E9F6E, #10B981); }
+    .act-fill.with { background: linear-gradient(90deg, #D97706, #F59E0B); }
+    .act-versus-wrap {
+      margin-top: 12px;
+      padding: 11px 12px;
+      border-radius: 13px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .act-versus-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-2);
+      margin-bottom: 7px;
+      flex-wrap: wrap;
+    }
+    .act-versus-track {
+      display: flex;
+      gap: 3px;
+      height: 11px;
+      border-radius: 999px;
+      background: var(--surface-3);
+      overflow: hidden;
+      padding: 1.5px;
+    }
+    .act-versus-seg {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+    .act-versus-seg.dep { background: linear-gradient(90deg, #0E9F6E, #10B981); }
+    .act-versus-seg.with { background: linear-gradient(90deg, #D97706, #F59E0B); }
+    .act-mini {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .act-mini-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 10px;
+    }
+    .act-mini-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .act-mini-lbl {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .act-mini-val {
+      font-size: 12.5px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .act-mini-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-3);
+      overflow: hidden;
+    }
+
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
     .form-grid .full { grid-column: 1 / -1; }
 
@@ -1213,7 +1339,7 @@
             <div class="toolbar">
               <div class="input-wrap grow">
                 <span class="input-ico"><svg class="svg-ico sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
-                <input id="ctrlSearch" placeholder="Email or UID (abc@gmail.com)" onkeydown="if(event.key==='Enter')controlFindUser()" />
+                <input id="ctrlSearch" placeholder="Email or UID (e.g. adil@gmail.com)" onkeydown="if(event.key==='Enter')controlFindUser()" />
               </div>
               <button class="btn primary" onclick="controlFindUser()">Find User</button>
             </div>
@@ -1336,8 +1462,8 @@
 
               <div class="table-wrap">
                 <table>
-                  <thead><tr><th>User</th><th>Available</th><th>Staked</th><th>Hash</th><th>Status</th><th></th></tr></thead>
-                  <tbody id="usersBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+                  <thead><tr><th>User</th><th>Available</th><th>Staked</th><th>Deposit+Bonus / Withdrawn</th><th>Hash</th><th>Status</th><th></th></tr></thead>
+                  <tbody id="usersBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
                 </table>
               </div>
               <div id="usersMobileBody" class="mobile-cards"></div>
@@ -2134,6 +2260,7 @@
       renderWithdrawals();
       fillTargets();
       updateNavBadges();
+      refreshOpenUserActivity();
     }
 
     function updateNavBadges() {
@@ -2255,6 +2382,164 @@
       renderUsers();
     }
 
+    function getUserActivityStats(u) {
+      if (!u) {
+        return {
+          approvedDeposits: 0,
+          pendingDeposits: 0,
+          depositCount: 0,
+          totalBonus: 0,
+          depositWithBonus: 0,
+          totalWithdrawn: 0,
+          pendingWithdrawals: 0,
+          withdrawalCount: 0,
+          depPct: 0,
+          withPct: 0,
+          shareDepPct: 0,
+          shareWithPct: 0,
+          netFlow: 0,
+          payoutRatio: 0
+        };
+      }
+      const userDeps = deposits.filter(d => d.userId === u.id);
+      const approvedDeps = userDeps.filter(d => (d.status || "").toLowerCase() === "approved");
+      const pendingDeps = userDeps.filter(d => (d.status || "pending").toLowerCase() === "pending");
+
+      const approvedDeposits = approvedDeps.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+      const pendingDeposits = pendingDeps.reduce((sum, d) => sum + (Number(d.amount) || 0), 0);
+      const depLevelBonus = approvedDeps.reduce(
+        (sum, d) => sum + (Number(d.bonusAmount ?? d.bonus ?? 0) || 0),
+        0
+      );
+      const userLevelBonus =
+        (Number(u.referralBonus) || 0) +
+        (Number(u.depositBonus) || 0) +
+        (Number(u.bonusBalance) || 0) +
+        (Number(u.signupBonus) || 0) +
+        (Number(u.welcomeBonus) || 0);
+      const totalBonus = depLevelBonus + userLevelBonus;
+      const depositWithBonus = approvedDeposits + totalBonus;
+
+      const userWiths = withdrawals.filter(w => w.userId === u.id);
+      const paidWiths = userWiths.filter(w => {
+        const st = (w.status || "").toLowerCase();
+        return st === "completed" || st === "approved" || st === "paid";
+      });
+      const pendingWiths = userWiths.filter(w => (w.status || "pending").toLowerCase() === "pending");
+      const totalWithdrawn = paidWiths.reduce((sum, w) => sum + (Number(w.amount) || 0), 0);
+      const pendingWithdrawals = pendingWiths.reduce((sum, w) => sum + (Number(w.amount) || 0), 0);
+
+      const peak = Math.max(depositWithBonus, totalWithdrawn);
+      const depPct = peak > 0 ? Math.max(depositWithBonus > 0 ? 6 : 0, Math.round((depositWithBonus / peak) * 100)) : 0;
+      const withPct = peak > 0 ? Math.max(totalWithdrawn > 0 ? 6 : 0, Math.round((totalWithdrawn / peak) * 100)) : 0;
+      const combined = depositWithBonus + totalWithdrawn;
+      const shareDepPct = combined > 0 ? Math.round((depositWithBonus / combined) * 100) : 0;
+      const shareWithPct = combined > 0 ? Math.max(0, 100 - shareDepPct) : 0;
+      const payoutRatio = depositWithBonus > 0
+        ? Math.round((totalWithdrawn / depositWithBonus) * 100)
+        : (totalWithdrawn > 0 ? 100 : 0);
+
+      return {
+        approvedDeposits,
+        pendingDeposits,
+        depositCount: approvedDeps.length,
+        totalBonus,
+        depositWithBonus,
+        totalWithdrawn,
+        pendingWithdrawals,
+        withdrawalCount: paidWiths.length,
+        depPct,
+        withPct,
+        shareDepPct,
+        shareWithPct,
+        netFlow: depositWithBonus - totalWithdrawn,
+        payoutRatio
+      };
+    }
+
+    function renderMiniActivityBarsHtml(u) {
+      const s = getUserActivityStats(u);
+      return `
+        <div class="act-mini">
+          <div class="act-mini-grid">
+            <div>
+              <div class="act-mini-row">
+                <span class="act-mini-lbl">Dep + Bonus</span>
+                <span class="act-mini-val num" style="color:var(--accent)">${esc(money(s.depositWithBonus))}</span>
+              </div>
+              <div class="act-mini-track">
+                <div class="act-fill dep" style="width:${s.depPct}%"></div>
+              </div>
+            </div>
+            <div>
+              <div class="act-mini-row">
+                <span class="act-mini-lbl">Withdrawn</span>
+                <span class="act-mini-val num" style="color:var(--amber)">${esc(money(s.totalWithdrawn))}</span>
+              </div>
+              <div class="act-mini-track">
+                <div class="act-fill with" style="width:${s.withPct}%"></div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    function renderUserActivityCardInnerHtml(u) {
+      const s = getUserActivityStats(u);
+      const depSubParts = [`Dep ${money(s.approvedDeposits)}`, `Bonus ${money(s.totalBonus)}`];
+      if (s.pendingDeposits > 0) depSubParts.push(`+${money(s.pendingDeposits)} pend`);
+      const withSubParts = [`${s.withdrawalCount} paid`];
+      if (s.pendingWithdrawals > 0) withSubParts.push(`${money(s.pendingWithdrawals)} pend`);
+      const netPrefix = s.netFlow >= 0 ? "+" : "-";
+      const netColor = s.netFlow >= 0 ? "var(--accent)" : "var(--danger)";
+      return `
+        <div class="card-head">
+          <div>
+            <h2>Deposit + Bonus vs Withdrawn</h2>
+            <div class="sub">Side-by-side cashflow &amp; withdrawal activity</div>
+          </div>
+          <span class="pill" style="color:${netColor}">Net ${esc(netPrefix + money(Math.abs(s.netFlow)))}</span>
+        </div>
+        <div class="act-pair">
+          <div class="act-side dep">
+            <div class="act-head">
+              <span>Deposit + Bonus</span>
+              <span class="num" style="color:var(--accent)">${s.shareDepPct}%</span>
+            </div>
+            <div class="act-val num" style="color:var(--accent)">${esc(money(s.depositWithBonus))}</div>
+            <div class="act-sub num">${esc(depSubParts.join(" · "))}</div>
+            <div class="act-track"><div class="act-fill dep" style="width:${s.depPct}%"></div></div>
+          </div>
+          <div class="act-side with">
+            <div class="act-head">
+              <span>Total Withdrawn</span>
+              <span class="num" style="color:var(--amber)">${s.shareWithPct}%</span>
+            </div>
+            <div class="act-val num" style="color:var(--amber)">${esc(money(s.totalWithdrawn))}</div>
+            <div class="act-sub num">${esc(withSubParts.join(" · "))}</div>
+            <div class="act-track"><div class="act-fill with" style="width:${s.withPct}%"></div></div>
+          </div>
+        </div>
+        <div class="act-versus-wrap">
+          <div class="act-versus-meta">
+            <span>Activity Balance (${s.shareDepPct}% In vs ${s.shareWithPct}% Out)</span>
+            <span class="num" style="color:var(--muted)">Payout Ratio: ${s.payoutRatio}%</span>
+          </div>
+          <div class="act-versus-track">
+            <div class="act-versus-seg dep" style="width:${s.shareDepPct}%"></div>
+            <div class="act-versus-seg with" style="width:${s.shareWithPct}%"></div>
+          </div>
+        </div>`;
+    }
+
+    function refreshOpenUserActivity() {
+      const box = $("userActivityBox");
+      if (!box || !selectedUser) return;
+      const fresh = users.find(x => x.id === selectedUser.id) || selectedUser;
+      selectedUser = fresh;
+      box.innerHTML = renderUserActivityCardInnerHtml(fresh);
+    }
+
     function userMobileCardHtml(u) {
       const nm = u.displayName || u.name || u.email || "User";
       const init = String(nm).trim().charAt(0).toUpperCase() || "U";
@@ -2288,6 +2573,7 @@
               <div class="m-metric-val num">${esc((u.totalHash || 0) + " TH")}</div>
             </div>
           </div>
+          ${renderMiniActivityBarsHtml(u)}
         </div>`;
     }
 
@@ -2314,6 +2600,7 @@
       $("usersBody").innerHTML = page.length
         ? page.map(u => {
             const online = isUserOnline(u);
+            const s = getUserActivityStats(u);
             return `
               <tr style="cursor:pointer" onclick="openUser('${esc(u.id)}')">
                 <td>
@@ -2323,12 +2610,30 @@
                 </td>
                 <td class="num">${esc(money(u.availableBalance))}</td>
                 <td class="num">${esc(money(u.stakedBalance))}</td>
+                <td style="min-width:210px">
+                  <div class="act-mini-grid">
+                    <div>
+                      <div class="act-mini-row">
+                        <span class="act-mini-lbl">Dep+Bon</span>
+                        <span class="act-mini-val num" style="color:var(--accent)">${esc(money(s.depositWithBonus))}</span>
+                      </div>
+                      <div class="act-mini-track"><div class="act-fill dep" style="width:${s.depPct}%"></div></div>
+                    </div>
+                    <div>
+                      <div class="act-mini-row">
+                        <span class="act-mini-lbl">Withdr</span>
+                        <span class="act-mini-val num" style="color:var(--amber)">${esc(money(s.totalWithdrawn))}</span>
+                      </div>
+                      <div class="act-mini-track"><div class="act-fill with" style="width:${s.withPct}%"></div></div>
+                    </div>
+                  </div>
+                </td>
                 <td class="num">${esc((u.totalHash || 0) + " TH")}</td>
                 <td>${pill(u.banned ? "banned" : "active")}</td>
                 <td><button class="btn sm soft" onclick="event.stopPropagation();openUser('${esc(u.id)}')">Manage</button></td>
               </tr>`;
           }).join("")
-        : `<tr><td colspan="6" class="empty">No users found.</td></tr>`;
+        : `<tr><td colspan="7" class="empty">No users found.</td></tr>`;
 
       $("usersMobileBody").innerHTML = page.length
         ? page.map(u => userMobileCardHtml(u)).join("")
@@ -2569,6 +2874,8 @@
             </div>
           </div>
         </div>
+
+        <div id="userActivityBox" class="card">${renderUserActivityCardInnerHtml(u)}</div>
 
         <div class="card">
           <div class="card-head">
