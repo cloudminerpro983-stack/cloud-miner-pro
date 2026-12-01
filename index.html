@@ -3347,14 +3347,18 @@ window.__showConfirmCard = function(plan){
     button.innerHTML = `<span aria-hidden="true">🔔</span><span id="cm-notification-badge" style="position:absolute;top:-5px;right:-6px;min-width:16px;height:16px;padding:0 3px;border-radius:999px;background:#ef4444;color:#fff;font-size:9px;font-weight:800;display:none;align-items:center;justify-content:center">0</span>`;
     button.onclick = openNotificationPanel;
 
-const downloadButton = document.createElement("a");
-downloadButton.id = "cm-apk-download";
-downloadButton.href = "https://download1320.mediafire.com/bdqp9nvggtugWRQj3EC087I2isVIcINZ2bhxgXISE62ot8T0wJAXMOohLivspE7locaoOE36QUBYmUt_qFTJwinwBT0Z4cZ6jBVMZU2hHDK1T108LGmrVzs5WjUHGHiCA91Do0_K-437nXHjoGVw4YfL9gVlZsqH1WQXAAJxV-3fWQ/hp7w43dhifp2l2m/app-release.apk";
-downloadButton.textContent = "⬇️";
-downloadButton.target = "_blank";
-downloadButton.rel = "noopener noreferrer";
-downloadButton.style.cssText = "height:34px;padding:0 11px;border-radius:18px;background:#FCD535;color:#000;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;text-decoration:none;white-space:nowrap;";
-rightSide.prepend(downloadButton);
+    const APK_DOWNLOAD_URL = "https://raw.githubusercontent.com/cloudminerpro983-stack/cloud-miner-pro/main/Cloud-Miner-Pro.apk";
+    const downloadButton = document.createElement("a");
+    downloadButton.id = "cm-apk-download";
+    downloadButton.href = APK_DOWNLOAD_URL;
+    downloadButton.setAttribute("download", "Cloud-Miner-Pro.apk");
+    downloadButton.setAttribute("aria-label", "Download Android App (APK)");
+    downloadButton.title = "Download CloudMiner App (APK)";
+    downloadButton.target = "_blank";
+    downloadButton.rel = "noopener noreferrer";
+    downloadButton.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>APK</span>`;
+    downloadButton.style.cssText = "height:32px;padding:0 10px;border-radius:999px;background:linear-gradient(135deg,#FCD535 0%,#F59E0B 100%);color:#0a0e13;font-size:11px;font-weight:800;letter-spacing:0.03em;display:inline-flex;align-items:center;justify-content:center;gap:4px;text-decoration:none;white-space:nowrap;box-shadow:0 2px 10px rgba(252,213,53,0.28);border:1px solid rgba(255,255,255,0.22);";
+    rightSide.prepend(downloadButton);
     rightSide.prepend(button);
     updateNotificationBell();
   }
@@ -3413,6 +3417,21 @@ rightSide.prepend(downloadButton);
       <a href="https://t.me/YOUR_USERNAME" target="_blank" rel="noopener noreferrer" style="padding:9px 12px;border-radius:10px;background:#229ED9;color:#fff;font-size:11px;font-weight:700;white-space:nowrap;text-decoration:none">Get Support ↗</a>
     `;
     extras.appendChild(supportCard);
+
+    const appDownloadCard = document.createElement("div");
+    appDownloadCard.id = "cm-profile-apk-download";
+    appDownloadCard.style.cssText = "display:flex;align-items:center;gap:12px;background:#151a21;border:1px solid rgba(252,213,53,.35);border-radius:16px;padding:14px";
+    appDownloadCard.innerHTML = `
+      <div style="width:44px;height:44px;flex:0 0 44px;border-radius:13px;background:linear-gradient(135deg,rgba(252,213,53,.2),rgba(245,158,11,.12));border:1px solid rgba(252,213,53,.35);display:flex;align-items:center;justify-content:center;color:#FCD535">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      </div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;font-weight:700;color:#fff">CloudMiner Android App</div>
+        <div style="font-size:11px;color:#8b949e;margin-top:4px;line-height:1.5">Download official APK directly for faster access.</div>
+      </div>
+      <a href="https://raw.githubusercontent.com/cloudminerpro983-stack/cloud-miner-pro/main/Cloud-Miner-Pro.apk" download="Cloud-Miner-Pro.apk" target="_blank" rel="noopener noreferrer" style="padding:9px 13px;border-radius:999px;background:linear-gradient(135deg,#FCD535 0%,#F59E0B 100%);color:#0a0e13;font-size:11px;font-weight:800;white-space:nowrap;text-decoration:none;box-shadow:0 2px 10px rgba(252,213,53,.25)">Download APK</a>
+    `;
+    extras.appendChild(appDownloadCard);
     const profileCard = Array.from(root.children).find(child =>
       (child.textContent || "").includes("Verified Miner • Level 2"));
     const nameEditor = document.getElementById("cm-profile-name-edit");
