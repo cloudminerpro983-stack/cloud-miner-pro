@@ -3414,7 +3414,7 @@ window.__showConfirmCard = function(plan){
         <div style="font-size:13px;font-weight:700;color:#fff">24/7 Customer Support</div>
         <div style="font-size:11px;color:#8b949e;margin-top:4px;line-height:1.5">Need assistance? Our Telegram support team is here to help.</div>
       </div>
-      <a href="https://t.me/cloudminerpro983" target="_blank" rel="noopener noreferrer" style="padding:9px 12px;border-radius:10px;background:#229ED9;color:#fff;font-size:11px;font-weight:700;white-space:nowrap;text-decoration:none">Get Support ↗</a>
+      <a href="https://t.me/YOUR_USERNAME" target="_blank" rel="noopener noreferrer" style="padding:9px 12px;border-radius:10px;background:#229ED9;color:#fff;font-size:11px;font-weight:700;white-space:nowrap;text-decoration:none">Get Support ↗</a>
     `;
     extras.appendChild(supportCard);
 
@@ -3525,6 +3525,8 @@ window.__showConfirmCard = function(plan){
   let token = null;
   let pendingDeposits = [];
   let pendingWithdrawals = [];
+  let depositHistory = [];
+  let withdrawHistory = [];
   let lastSyncAt = 0;
   let syncInFlight = false;
   let lastReportedTop = null;
@@ -3597,24 +3599,24 @@ window.__showConfirmCard = function(plan){
     return false;
   }
 
-  function storageKey(kind) {
-    return `cm_local_pending_${kind}_${uid || "anon"}`;
+  function storageKey(kind, scope) {
+    return `cm_local_${scope || "pending"}_${kind}_${uid || "anon"}`;
   }
 
-  function loadLocalCache(kind) {
+  function loadLocalCache(kind, scope) {
     if (!uid) return [];
     try {
-      const arr = JSON.parse(localStorage.getItem(storageKey(kind)) || "[]");
+      const arr = JSON.parse(localStorage.getItem(storageKey(kind, scope)) || "[]");
       return Array.isArray(arr) ? arr : [];
     } catch (_) {
       return [];
     }
   }
 
-  function saveLocalCache(kind, items) {
+  function saveLocalCache(kind, items, scope) {
     if (!uid) return;
     try {
-      localStorage.setItem(storageKey(kind), JSON.stringify(items.slice(0, 50)));
+      localStorage.setItem(storageKey(kind, scope), JSON.stringify(items.slice(0, 50)));
     } catch (_) {}
   }
 
@@ -3657,6 +3659,7 @@ window.__showConfirmCard = function(plan){
       kind,
       amount: readFieldNumber(f.amount),
       receiveAmount: readFieldNumber(f.receiveAmount),
+      bonusAmount: readFieldNumber(f.bonusAmount),
       method: readFieldString(f.method) || (kind === "deposits" ? "USDT Deposit" : "Withdrawal"),
       txid: readFieldString(f.txid),
       address: readFieldString(f.address),
@@ -3700,7 +3703,7 @@ window.__showConfirmCard = function(plan){
 
   function mergePending(serverDocs, kind) {
     const now = Date.now();
-    const localDocs = loadLocalCache(kind);
+    const localDocs = loadLocalCache(kind, "pending");
     const serverById = new Map(serverDocs.map(d => [d.id, d]));
     const serverPending = serverDocs.filter(d => d.status === "pending");
 
@@ -3714,7 +3717,23 @@ window.__showConfirmCard = function(plan){
     const combined = [...serverPending, ...recentLocalPending]
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-    saveLocalCache(kind, combined);
+    saveLocalCache(kind, combined, "pending");
+    return combined;
+  }
+
+  function mergeHistory(serverDocs, kind) {
+    const now = Date.now();
+    const localPending = loadLocalCache(kind, "pending");
+    const serverById = new Map(serverDocs.map(d => [d.id, d]));
+    const recentLocal = localPending.filter(local => {
+      if (!local || (local.status && local.status !== "pending")) return false;
+      const serverMatch = local.id ? serverById.get(local.id) : null;
+      if (serverMatch) return false;
+      return now - (Number(local.createdAt) || 0) < 15000;
+    });
+    const combined = [...serverDocs, ...recentLocal]
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    saveLocalCache(kind, combined, "history");
     return combined;
   }
 
@@ -3723,8 +3742,17 @@ window.__showConfirmCard = function(plan){
     if (!force && Date.now() - lastSyncAt < 4000) return;
     if (!await ensureToken()) {
       readAuth();
-      pendingDeposits = loadLocalCache("deposits");
-      pendingWithdrawals = loadLocalCache("withdrawals");
+      if (!uid) {
+        pendingDeposits = [];
+        pendingWithdrawals = [];
+        depositHistory = [];
+        withdrawHistory = [];
+      } else {
+        pendingDeposits = loadLocalCache("deposits", "pending");
+        pendingWithdrawals = loadLocalCache("withdrawals", "pending");
+        depositHistory = loadLocalCache("deposits", "history");
+        withdrawHistory = loadLocalCache("withdrawals", "history");
+      }
       renderWalletPending();
       return;
     }
@@ -3736,19 +3764,43 @@ window.__showConfirmCard = function(plan){
       ]);
       if (depRes.status === "fulfilled") {
         pendingDeposits = mergePending(depRes.value, "deposits");
+        depositHistory = mergeHistory(depRes.value, "deposits");
       } else {
-        pendingDeposits = loadLocalCache("deposits");
+        pendingDeposits = loadLocalCache("deposits", "pending");
+        depositHistory = loadLocalCache("deposits", "history");
       }
       if (wdRes.status === "fulfilled") {
         pendingWithdrawals = mergePending(wdRes.value, "withdrawals");
+        withdrawHistory = mergeHistory(wdRes.value, "withdrawals");
       } else {
-        pendingWithdrawals = loadLocalCache("withdrawals");
+        pendingWithdrawals = loadLocalCache("withdrawals", "pending");
+        withdrawHistory = loadLocalCache("withdrawals", "history");
       }
       renderWalletPending();
     } finally {
       lastSyncAt = Date.now();
       syncInFlight = false;
     }
+  }
+
+  function recordSubmittedTx(doc, kind) {
+    readAuth();
+    const parsed = parseFirestoreDoc(doc, kind);
+    if (!parsed.id) parsed.id = "local_" + Date.now();
+    if (parsed.status === "pending") {
+      const curPend = loadLocalCache(kind, "pending").filter(x => x.id !== parsed.id);
+      curPend.unshift(parsed);
+      saveLocalCache(kind, curPend, "pending");
+      if (kind === "deposits") pendingDeposits = curPend;
+      else pendingWithdrawals = curPend;
+    }
+    const curHist = loadLocalCache(kind, "history").filter(x => x.id !== parsed.id);
+    curHist.unshift(parsed);
+    saveLocalCache(kind, curHist, "history");
+    if (kind === "deposits") depositHistory = curHist;
+    else withdrawHistory = curHist;
+    renderWalletPending();
+    setTimeout(() => syncPendingFromServer(true), 600);
   }
 
   // Capture newly submitted deposits and withdrawals immediately for instant UI feedback
@@ -3768,19 +3820,7 @@ window.__showConfirmCard = function(plan){
             const isWd = /\/documents\/withdrawals\/[^/]+$/.test(name);
             const isDep = /\/documents\/deposits\/[^/]+$/.test(name);
             if (isWd || isDep) {
-              const kind = isDep ? "deposits" : "withdrawals";
-              readAuth();
-              const parsed = parseFirestoreDoc(doc, kind);
-              if (!parsed.id) parsed.id = "local_" + Date.now();
-              if (parsed.status === "pending") {
-                const cur = loadLocalCache(kind).filter(x => x.id !== parsed.id);
-                cur.unshift(parsed);
-                saveLocalCache(kind, cur);
-                if (kind === "deposits") pendingDeposits = cur;
-                else pendingWithdrawals = cur;
-                renderWalletPending();
-                setTimeout(() => syncPendingFromServer(true), 600);
-              }
+              recordSubmittedTx(doc, isDep ? "deposits" : "withdrawals");
             }
           }
         } catch (_) {}
@@ -3789,19 +3829,8 @@ window.__showConfirmCard = function(plan){
         const isWithdrawal = /\/documents\/withdrawals(\?|$)/.test(url);
         if (isDeposit || isWithdrawal) {
           const kind = isDeposit ? "deposits" : "withdrawals";
-          readAuth();
           res.clone().json().then(createdDoc => {
-            const parsed = parseFirestoreDoc(createdDoc, kind);
-            if (!parsed.id) parsed.id = "local_" + Date.now();
-            if (parsed.status === "pending") {
-              const cur = loadLocalCache(kind).filter(x => x.id !== parsed.id);
-              cur.unshift(parsed);
-              saveLocalCache(kind, cur);
-              if (kind === "deposits") pendingDeposits = cur;
-              else pendingWithdrawals = cur;
-              renderWalletPending();
-              setTimeout(() => syncPendingFromServer(true), 600);
-            }
+            recordSubmittedTx(createdDoc, kind);
           }).catch(() => {});
         }
       }
@@ -3835,6 +3864,59 @@ window.__showConfirmCard = function(plan){
     }) || null;
   }
 
+  function statusStyle(statusRaw) {
+    const st = String(statusRaw || "pending").trim().toLowerCase();
+    if (st === "approved" || st === "completed" || st === "paid" || st === "credited" || st === "success") {
+      return {
+        label: st.toUpperCase(),
+        color: "#22c55e",
+        bg: "rgba(34,197,94,0.12)",
+        border: "rgba(34,197,94,0.35)"
+      };
+    }
+    if (st === "rejected" || st === "failed" || st === "cancelled" || st === "declined") {
+      return {
+        label: st.toUpperCase(),
+        color: "#ef4444",
+        bg: "rgba(239,68,68,0.12)",
+        border: "rgba(239,68,68,0.35)"
+      };
+    }
+    return {
+      label: "PENDING",
+      color: "#FCD535",
+      bg: "rgba(252,213,53,0.12)",
+      border: "rgba(252,213,53,0.35)"
+    };
+  }
+
+  function buildTxRowHtml(item, isDeposit) {
+    const st = statusStyle(item.status);
+    const titleLine = isDeposit
+      ? esc(item.method || "Deposit")
+      : esc("Withdraw • " + (shortText(item.address, 6, 4) || "Wallet"));
+    const bonusPart = isDeposit && item.bonusAmount > 0 ? `+$${Number(item.bonusAmount).toFixed(2)} bonus • ` : "";
+    const subLine = isDeposit
+      ? bonusPart + (item.txid ? `TXID: ${esc(shortText(item.txid, 6, 5))} • ` : "") + esc(formatTs(item.createdAt))
+      : (item.receiveAmount > 0 ? `Net $${Number(item.receiveAmount).toFixed(2)} • ` : "") + esc(formatTs(item.createdAt));
+    const amountText = (isDeposit ? "+$" : "-$") + Number(item.amount || 0).toFixed(2);
+    const amountColor = isDeposit
+      ? (st.color === "#ef4444" ? "#ef4444" : st.color === "#22c55e" ? "#22c55e" : "#FCD535")
+      : (st.color === "#ef4444" ? "#ef4444" : "#ffffff");
+    return `
+      <div style="background:#0a0e13;border:1px solid #222831;border-radius:12px;padding:12px;display:flex;align-items:center;justify-content:space-between;gap:10px">
+        <div style="min-width:0;flex:1">
+          <div style="font-size:13px;font-weight:700;color:#ffffff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${titleLine}</div>
+          <div style="font-size:10px;color:#8b949e;margin-top:3px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${subLine}</div>
+        </div>
+        <div style="text-align:right;flex-shrink:0">
+          <div style="font-size:13px;font-weight:800;color:${amountColor}">${amountText}</div>
+          <span style="display:inline-block;margin-top:4px;font-size:9px;font-weight:800;letter-spacing:0.06em;color:${st.color};background:${st.bg};border:1px solid ${st.border};border-radius:999px;padding:2px 7px">${esc(st.label)}</span>
+        </div>
+      </div>
+    `;
+  }
+
   function buildPendingCardHtml(title, items, emptyText, isDeposit) {
     const count = items.length;
     const badge = count > 0
@@ -3843,28 +3925,28 @@ window.__showConfirmCard = function(plan){
 
     const rowsHtml = count === 0
       ? `<div style="font-size:12px;color:#8b949e;padding:12px 0;text-align:center">${esc(emptyText)}</div>`
-      : `<div style="display:flex;flex-direction:column;gap:8px">${items.map(item => {
-          const titleLine = isDeposit
-            ? esc(item.method || "Deposit")
-            : esc("Withdraw • " + (shortText(item.address, 6, 4) || "Wallet"));
-          const subLine = isDeposit
-            ? (item.txid ? `TXID: ${esc(shortText(item.txid, 6, 5))} • ` : "") + esc(formatTs(item.createdAt))
-            : (item.receiveAmount > 0 ? `Net $${Number(item.receiveAmount).toFixed(2)} • ` : "") + esc(formatTs(item.createdAt));
-          const amountText = (isDeposit ? "+$" : "-$") + Number(item.amount || 0).toFixed(2);
-          const amountColor = isDeposit ? "#FCD535" : "#ffffff";
-          return `
-            <div style="background:#0a0e13;border:1px solid #222831;border-radius:12px;padding:12px;display:flex;align-items:center;justify-content:space-between;gap:10px">
-              <div style="min-width:0;flex:1">
-                <div style="font-size:13px;font-weight:700;color:#ffffff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${titleLine}</div>
-                <div style="font-size:10px;color:#8b949e;margin-top:3px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${subLine}</div>
-              </div>
-              <div style="text-align:right;flex-shrink:0">
-                <div style="font-size:13px;font-weight:800;color:${amountColor}">${amountText}</div>
-                <span style="display:inline-block;margin-top:4px;font-size:9px;font-weight:800;letter-spacing:0.06em;color:#FCD535;background:rgba(252,213,53,0.12);border:1px solid rgba(252,213,53,0.35);border-radius:999px;padding:2px 7px">PENDING</span>
-              </div>
-            </div>
-          `;
-        }).join("")}</div>`;
+      : `<div style="display:flex;flex-direction:column;gap:8px">${items.map(item => buildTxRowHtml(item, isDeposit)).join("")}</div>`;
+
+    return `
+      <div style="background:#151a21;border:1px solid #232a34;border-radius:16px;padding:16px;color:#ffffff">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+          <div style="font-size:12px;font-weight:700;color:#ffffff">${esc(title)}</div>
+          ${badge}
+        </div>
+        ${rowsHtml}
+      </div>
+    `;
+  }
+
+  function buildHistoryCardHtml(title, items, emptyText, isDeposit) {
+    const count = items.length;
+    const badge = count > 0
+      ? `<span style="font-size:10px;font-weight:800;color:#22c55e;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.32);border-radius:999px;padding:2px 8px">${count} TOTAL</span>`
+      : `<span style="font-size:10px;font-weight:700;color:#8b949e;background:#0a0e13;border:1px solid #232a34;border-radius:999px;padding:2px 8px">0</span>`;
+
+    const rowsHtml = count === 0
+      ? `<div style="font-size:12px;color:#8b949e;padding:12px 0;text-align:center">${esc(emptyText)}</div>`
+      : `<div style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto">${items.map(item => buildTxRowHtml(item, isDeposit)).join("")}</div>`;
 
     return `
       <div style="background:#151a21;border:1px solid #232a34;border-radius:16px;padding:16px;color:#ffffff">
@@ -3888,9 +3970,15 @@ window.__showConfirmCard = function(plan){
       host.style.cssText = "display:flex;flex-direction:column;gap:14px";
       wallet.appendChild(host);
     }
-    host.innerHTML =
+    const html =
       buildPendingCardHtml("Pending Deposits", pendingDeposits, "No pending deposits.", true) +
-      buildPendingCardHtml("Pending Withdrawals", pendingWithdrawals, "No pending withdrawals.", false);
+      buildPendingCardHtml("Pending Withdrawals", pendingWithdrawals, "No pending withdrawals.", false) +
+      buildHistoryCardHtml("Deposit History", depositHistory, "No deposit history yet.", true) +
+      buildHistoryCardHtml("Withdraw History", withdrawHistory, "No withdraw history yet.", false);
+    if (host.dataset.lastHtml !== html) {
+      host.innerHTML = html;
+      host.dataset.lastHtml = html;
+    }
   }
 
   function getActiveTabLabel() {
@@ -3950,6 +4038,7 @@ window.__showConfirmCard = function(plan){
     }, 120);
   }
 
+  window.__cmHasHistory = true;
   window.__cmRefreshPending = () => syncPendingFromServer(true);
 
   ["touchstart", "touchmove", "scroll"].forEach(evt => {
@@ -3976,8 +4065,10 @@ window.__showConfirmCard = function(plan){
 
   readAuth();
   if (uid) {
-    pendingDeposits = loadLocalCache("deposits");
-    pendingWithdrawals = loadLocalCache("withdrawals");
+    pendingDeposits = loadLocalCache("deposits", "pending");
+    pendingWithdrawals = loadLocalCache("withdrawals", "pending");
+    depositHistory = loadLocalCache("deposits", "history");
+    withdrawHistory = loadLocalCache("withdrawals", "history");
   }
   restoreTabIfNeeded();
   syncPendingFromServer(true);
