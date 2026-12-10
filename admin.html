@@ -1257,7 +1257,7 @@
           <div class="page-head">
             <div>
               <h1 class="page-title">Overview</h1>
-              <div class="page-sub" id="mobileConnectionLine">Real-time control center</div>
+              <div class="page-sub" id="mobileConnectionLine">Quota-safe live control center</div>
             </div>
             <button class="btn sm" id="notifPermBtn" onclick="enableBrowserAlerts()">
               <svg class="svg-ico sm" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
@@ -1355,7 +1355,7 @@
                     <span class="pulse-dot"></span>
                     <span>Online Now (<span id="onlineCount">0</span>)</span>
                   </h2>
-                  <div class="sub">Active in last 5 min or live mining session</div>
+                  <div class="sub">Active in last 5 min on last sync</div>
                 </div>
                 <button class="btn sm soft" onclick="openOnlineUsers()">View All</button>
               </div>
@@ -1371,7 +1371,7 @@
                     <svg class="svg-ico" style="color:var(--accent)" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
                     <span>Live Activity Alerts</span>
                   </h2>
-                  <div class="sub">New signups, deposits, payouts &amp; KYC</div>
+                  <div class="sub">Instant deposits &amp; payouts · users &amp; KYC</div>
                 </div>
                 <div style="display:flex;gap:6px">
                   <button class="btn sm soft" onclick="testMobileNotification()">Test</button>
@@ -1777,6 +1777,9 @@
     firebase.initializeApp(firebaseConfig);
     const auth = firebase.auth();
     const db = firebase.firestore();
+    try {
+      db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+    } catch (_) {}
     const ADMIN_EMAIL = "admin@cloudminer.com";
 
     let users = [];
@@ -1793,7 +1796,6 @@
     let currentDepositFilter = "all";
     let currentWithdrawalFilter = "all";
     let currentToolsTab = "notifications";
-    let activeMiningUids = new Set();
     let baselineUsersReady = false;
     let baselineDepReady = false;
     let baselineWithReady = false;
@@ -1802,6 +1804,14 @@
     let knownDeposits = new Set();
     let knownWithdrawals = new Set();
     let liveAlerts = [];
+    let lastUsersSyncAt = 0;
+    let lastHistorySyncAt = 0;
+    let lastManualRefreshAt = 0;
+    let lastInteractionAt = Date.now();
+    let usersSyncTimer = null;
+    let usersSyncInFlight = false;
+    let historyLoadedOnce = false;
+    const ADMIN_CACHE_KEY = "cm_admin_snapshot_v1";
 
     const $ = id => document.getElementById(id);
     const esc = v => String(v ?? "").replace(/[&<>\"']/g, c => (
@@ -1874,7 +1884,6 @@
       if (!isValidUserRecord(u) || u.banned) return false;
       if (u.isOnline === true || u.online === true) return true;
       if (String(u.presence || "").toLowerCase() === "online") return true;
-      if (activeMiningUids.has(u.id)) return true;
       const now = Date.now();
       const ls = lastSeenMs(u);
       if (ls > 0 && (now - ls) <= 5 * 60 * 1000) return true;
@@ -1952,6 +1961,10 @@
     function cleanup() {
       unsubs.forEach(f => { try { f(); } catch (_) {} });
       unsubs = [];
+      if (usersSyncTimer) {
+        clearInterval(usersSyncTimer);
+        usersSyncTimer = null;
+      }
       baselineUsersReady = false;
       baselineDepReady = false;
       baselineWithReady = false;
@@ -1960,7 +1973,54 @@
       knownDeposits = new Set();
       knownWithdrawals = new Set();
       liveAlerts = [];
+      historyLoadedOnce = false;
     }
+
+    function saveAdminCache() {
+      try {
+        const serialize = list => list.map(item => {
+          const out = { ...item };
+          for (const k of Object.keys(out)) {
+            if (out[k] && typeof out[k].toDate === "function") out[k] = out[k].toDate().getTime();
+          }
+          return out;
+        });
+        localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify({
+          ts: Date.now(),
+          users: serialize(users.slice(0, 600)),
+          deposits: serialize(deposits.slice(0, 600)),
+          withdrawals: serialize(withdrawals.slice(0, 600)),
+          settings
+        }));
+      } catch (_) {}
+    }
+
+    function restoreAdminCache() {
+      try {
+        const raw = localStorage.getItem(ADMIN_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") return null;
+        return parsed;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function mergeById(existingList, incomingList, removeIds) {
+      const map = new Map();
+      existingList.forEach(item => { if (item && item.id) map.set(item.id, item); });
+      if (removeIds) removeIds.forEach(id => map.delete(id));
+      incomingList.forEach(item => { if (item && item.id) map.set(item.id, item); });
+      return Array.from(map.values());
+    }
+
+    function markUserActivity() {
+      lastInteractionAt = Date.now();
+    }
+    ["click", "touchstart", "keydown", "scroll"].forEach(evt => {
+      window.addEventListener(evt, markUserActivity, { passive: true, capture: true });
+    });
 
     function hasNativeNotifBridge() {
       return !!(window.AndroidBridge && typeof window.AndroidBridge.showNotification === "function");
@@ -2040,24 +2100,33 @@
       btn.querySelector("span").textContent = on ? "Alerts Active" : "Enable Alerts";
     }
 
-    function startListeners() {
-      cleanup();
-      updateAlertPermButton();
-      $("connection").textContent = "Connecting…";
-      $("topSyncLabel").textContent = "Connecting…";
-      $("mobileConnectionLine").textContent = "Connecting to cloudminer-pro…";
-      let ready = new Set();
+    async function ensureUserLoaded(uid) {
+      if (!uid || users.some(u => u.id === uid)) return;
+      try {
+        const snap = await db.collection("users").doc(uid).get();
+        if (snap.exists) {
+          const rec = { id: snap.id, ...snap.data() };
+          users = mergeById(users, [rec]);
+          knownUsers.add(rec.id);
+          saveAdminCache();
+          renderAll();
+        }
+      } catch (_) {}
+    }
 
-      const markLive = () => {
-        const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-        $("connection").textContent = "Live connected";
-        $("lastSync").textContent = "Synced " + ts;
-        $("topSyncLabel").textContent = "Live · " + ts;
-        $("mobileConnectionLine").textContent = "Live Firebase sync · " + ts;
-      };
-
-      unsubs.push(db.collection("users").onSnapshot(s => {
-        const list = s.docs.map(d => ({ id: d.id, ...d.data() }));
+    async function syncUsersAndSettings(force) {
+      if (usersSyncInFlight) return;
+      const now = Date.now();
+      if (!force && now - lastUsersSyncAt < 180000) return;
+      usersSyncInFlight = true;
+      try {
+        const [uSnap, sSnap] = await Promise.all([
+          db.collection("users").get(),
+          (!settings || !Object.keys(settings).length || force)
+            ? db.collection("settings").doc("general").get()
+            : Promise.resolve(null)
+        ]);
+        const list = uSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         if (!baselineUsersReady) {
           list.forEach(x => {
             knownUsers.add(x.id);
@@ -2086,136 +2155,179 @@
           const fresh = users.find(x => x.id === selectedUser.id);
           if (fresh) selectedUser = fresh;
         }
-        ready.add("users");
-        markLive();
-        if (ready.size >= 3) renderAll();
-        if (window.__cmMiningFallbackNeeded) syncMiningSessionsFallback();
-      }, e => {
-        message("Users read failed: " + e.message, "error");
-        $("connection").textContent = "Read error";
-      }));
-
-      unsubs.push(db.collection("deposits").onSnapshot(s => {
-        const list = s.docs.map(d => ({ id: d.id, ...d.data() }));
-        if (!baselineDepReady) {
-          list.forEach(x => knownDeposits.add(x.id));
-          baselineDepReady = true;
-        } else {
-          list.forEach(x => {
-            if (!knownDeposits.has(x.id)) {
-              knownDeposits.add(x.id);
-              if ((x.status || "pending").toLowerCase() === "pending") {
-                const owner = users.find(u => u.id === x.userId);
-                const who = owner?.email || owner?.displayName || x.userId || "";
-                pushAlert("deposit", x.id, "New deposit request", money(x.amount) + (who ? " · " + who : ""));
-              }
-            }
-          });
-        }
-        deposits = list;
-        ready.add("deposits");
-        markLive();
-        if (ready.size >= 3) renderAll();
-      }, e => message("Deposits read failed: " + e.message, "error")));
-
-      unsubs.push(db.collection("withdrawals").onSnapshot(s => {
-        const list = s.docs.map(d => ({ id: d.id, ...d.data() }));
-        if (!baselineWithReady) {
-          list.forEach(x => knownWithdrawals.add(x.id));
-          baselineWithReady = true;
-        } else {
-          list.forEach(x => {
-            if (!knownWithdrawals.has(x.id)) {
-              knownWithdrawals.add(x.id);
-              if ((x.status || "pending").toLowerCase() === "pending") {
-                const owner = users.find(u => u.id === x.userId);
-                const who = owner?.email || owner?.displayName || x.userId || "";
-                pushAlert("withdrawal", x.id, "New payout request", money(x.amount) + (who ? " · " + who : ""));
-              }
-            }
-          });
-        }
-        withdrawals = list;
-        ready.add("withdrawals");
-        markLive();
-        if (ready.size >= 3) renderAll();
-      }, e => message("Withdrawals read failed: " + e.message, "error")));
-
-      unsubs.push(db.collection("settings").doc("general").onSnapshot(d => {
-        if (d.exists) {
-          settings = d.data();
+        if (sSnap && sSnap.exists) {
+          settings = sSnap.data();
           fillSettings();
         }
-      }, e => message("Settings read failed: " + e.message, "error")));
-
-      function isMiningDocActive(d) {
-        if (!d) return false;
-        const st = String(d.status || "").toLowerCase();
-        const active = d.active === true || d.isMining === true || d.running === true || d.mining === true ||
-          st === "active" || st === "running" || st === "mining" || st === "online";
-        const now = Date.now();
-        const endMs = toMs(d.endTime || d.endsAt || d.expiresAt);
-        if (endMs > now && st !== "completed" && st !== "cancelled") return true;
-        const ts = Math.max(
-          toMs(d.updatedAt), toMs(d.lastUpdated), toMs(d.lastTick),
-          toMs(d.startedAt), toMs(d.startTime), toMs(d.timestamp), toMs(d.createdAt)
-        );
-        return active || (ts > 0 && now - ts <= 5 * 60 * 1000);
-      }
-
-      async function syncMiningSessionsFallback() {
-        const realUsers = users.filter(isValidUserRecord);
-        if (!realUsers.length) return;
-        const next = new Set();
-        await Promise.all(realUsers.slice(0, 60).map(async u => {
-          try {
-            const snap = await db.collection("users").doc(u.id).collection("miningSession").get();
-            if (snap.docs.some(doc => isMiningDocActive(doc.data()))) next.add(u.id);
-          } catch (_) {}
-        }));
-        activeMiningUids = next;
-        renderDashboard();
-        renderUsers();
-      }
-
-      window.__cmMiningFallbackNeeded = false;
-      try {
-        unsubs.push(db.collectionGroup("miningSession").onSnapshot(snap => {
-          window.__cmMiningFallbackNeeded = false;
-          const next = new Set();
-          snap.docs.forEach(doc => {
-            if (isMiningDocActive(doc.data())) {
-              const uid = doc.ref.parent && doc.ref.parent.parent ? doc.ref.parent.parent.id : null;
-              if (uid) next.add(uid);
-            }
-          });
-          activeMiningUids = next;
-          renderDashboard();
-          renderUsers();
-        }, () => {
-          window.__cmMiningFallbackNeeded = true;
-          syncMiningSessionsFallback();
-        }));
-      } catch (_) {
-        window.__cmMiningFallbackNeeded = true;
-        syncMiningSessionsFallback();
+        lastUsersSyncAt = Date.now();
+        saveAdminCache();
+        renderAll();
+        const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        $("connection").textContent = "Quota-safe live";
+        $("lastSync").textContent = "Synced " + ts;
+        $("topSyncLabel").textContent = "Live · " + ts;
+        $("mobileConnectionLine").textContent = "Quota-safe sync · " + ts;
+      } catch (e) {
+        const msg = String(e?.message || "");
+        if (msg.toLowerCase().includes("quota")) {
+          message("Firebase daily read quota reached. Showing cached data.", "error");
+        } else {
+          message("Users read failed: " + msg, "error");
+        }
+      } finally {
+        usersSyncInFlight = false;
       }
     }
 
-    async function refreshAll() {
+    async function loadHistoryOnce(force) {
+      if (historyLoadedOnce && !force) return;
+      if (!force && Date.now() - lastHistorySyncAt < 180000) return;
       try {
-        const [u, d, w, s] = await Promise.all([
-          db.collection("users").get(),
+        const [dSnap, wSnap] = await Promise.all([
           db.collection("deposits").get(),
-          db.collection("withdrawals").get(),
-          db.collection("settings").doc("general").get()
+          db.collection("withdrawals").get()
         ]);
-        users = u.docs.map(x => ({ id: x.id, ...x.data() }));
-        deposits = d.docs.map(x => ({ id: x.id, ...x.data() }));
-        withdrawals = w.docs.map(x => ({ id: x.id, ...x.data() }));
-        if (s.exists) settings = s.data();
+        const dList = dSnap.docs.map(x => ({ id: x.id, ...x.data() }));
+        const wList = wSnap.docs.map(x => ({ id: x.id, ...x.data() }));
+        dList.forEach(x => knownDeposits.add(x.id));
+        wList.forEach(x => knownWithdrawals.add(x.id));
+        deposits = mergeById(dList, deposits.filter(x => (x.status || "pending").toLowerCase() === "pending"));
+        withdrawals = mergeById(wList, withdrawals.filter(x => (x.status || "pending").toLowerCase() === "pending"));
+        historyLoadedOnce = true;
+        lastHistorySyncAt = Date.now();
+        saveAdminCache();
         renderAll();
-        fillSettings();
+      } catch (e) {
+        const msg = String(e?.message || "");
+        if (!msg.toLowerCase().includes("quota")) {
+          message("History sync failed: " + msg, "error");
+        }
+      }
+    }
+
+    function startListeners() {
+      cleanup();
+      updateAlertPermButton();
+      $("connection").textContent = "Connecting…";
+      $("topSyncLabel").textContent = "Connecting…";
+      $("mobileConnectionLine").textContent = "Connecting to cloudminer-pro…";
+
+      // Instant render from local cache if available (0 reads on quick reopen)
+      const cached = restoreAdminCache();
+      const cacheFresh = cached && (Date.now() - Number(cached.ts || 0) < 300000);
+      if (cached) {
+        if (Array.isArray(cached.users)) {
+          users = cached.users;
+          users.forEach(x => {
+            knownUsers.add(x.id);
+            if ((x.kyc?.status || "").toLowerCase() === "pending") knownPendingKyc.add(x.id);
+          });
+          baselineUsersReady = users.length > 0;
+        }
+        if (Array.isArray(cached.deposits)) {
+          deposits = cached.deposits;
+          deposits.forEach(x => knownDeposits.add(x.id));
+          historyLoadedOnce = deposits.length > 0;
+        }
+        if (Array.isArray(cached.withdrawals)) {
+          withdrawals = cached.withdrawals;
+          withdrawals.forEach(x => knownWithdrawals.add(x.id));
+          historyLoadedOnce = historyLoadedOnce || withdrawals.length > 0;
+        }
+        if (cached.settings) {
+          settings = cached.settings;
+          fillSettings();
+        }
+        renderAll();
+      }
+
+      const markLive = () => {
+        const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        $("connection").textContent = "Quota-safe live";
+        $("lastSync").textContent = "Synced " + ts;
+        $("topSyncLabel").textContent = "Live · " + ts;
+        $("mobileConnectionLine").textContent = "Live pending alerts · " + ts;
+      };
+
+      // ONLY keep tiny real-time listeners on PENDING deposits & PENDING withdrawals
+      // so the admin gets instant notifications 24/7 with minimal Firestore reads.
+      unsubs.push(db.collection("deposits").where("status", "==", "pending").onSnapshot(s => {
+        const pendingList = s.docs.map(d => ({ id: d.id, ...d.data() }));
+        if (!baselineDepReady) {
+          pendingList.forEach(x => knownDeposits.add(x.id));
+          baselineDepReady = true;
+        } else {
+          pendingList.forEach(x => {
+            if (!knownDeposits.has(x.id)) {
+              knownDeposits.add(x.id);
+              const owner = users.find(u => u.id === x.userId);
+              const who = owner?.email || owner?.displayName || x.userId || "";
+              pushAlert("deposit", x.id, "New deposit request", money(x.amount) + (who ? " · " + who : ""));
+              if (!owner && x.userId) ensureUserLoaded(x.userId);
+            }
+          });
+        }
+        const pendingIds = new Set(pendingList.map(x => x.id));
+        const nonPending = deposits.filter(x => (x.status || "pending").toLowerCase() !== "pending" || pendingIds.has(x.id));
+        deposits = mergeById(nonPending, pendingList);
+        saveAdminCache();
+        markLive();
+        renderAll();
+      }, e => message("Deposits watch failed: " + e.message, "error")));
+
+      unsubs.push(db.collection("withdrawals").where("status", "==", "pending").onSnapshot(s => {
+        const pendingList = s.docs.map(d => ({ id: d.id, ...d.data() }));
+        if (!baselineWithReady) {
+          pendingList.forEach(x => knownWithdrawals.add(x.id));
+          baselineWithReady = true;
+        } else {
+          pendingList.forEach(x => {
+            if (!knownWithdrawals.has(x.id)) {
+              knownWithdrawals.add(x.id);
+              const owner = users.find(u => u.id === x.userId);
+              const who = owner?.email || owner?.displayName || x.userId || "";
+              pushAlert("withdrawal", x.id, "New payout request", money(x.amount) + (who ? " · " + who : ""));
+              if (!owner && x.userId) ensureUserLoaded(x.userId);
+            }
+          });
+        }
+        const pendingIds = new Set(pendingList.map(x => x.id));
+        const nonPending = withdrawals.filter(x => (x.status || "pending").toLowerCase() !== "pending" || pendingIds.has(x.id));
+        withdrawals = mergeById(nonPending, pendingList);
+        saveAdminCache();
+        markLive();
+        renderAll();
+      }, e => message("Withdrawals watch failed: " + e.message, "error")));
+
+      // Initial snapshot (uses cache if < 5 min old, otherwise fetches once)
+      if (!cacheFresh) {
+        syncUsersAndSettings(true);
+        loadHistoryOnce(true);
+      } else {
+        lastUsersSyncAt = Number(cached.ts || Date.now());
+        lastHistorySyncAt = Number(cached.ts || Date.now());
+        markLive();
+      }
+
+      // Throttled background user sync: max once every 5 min, ONLY when screen is visible & active recently
+      usersSyncTimer = setInterval(() => {
+        if (document.hidden) return;
+        if (Date.now() - lastInteractionAt > 5 * 60 * 1000) return;
+        syncUsersAndSettings(false);
+      }, 60000);
+    }
+
+    async function refreshAll() {
+      const now = Date.now();
+      if (now - lastManualRefreshAt < 5000) {
+        return message("Already synced just now.");
+      }
+      lastManualRefreshAt = now;
+      try {
+        await Promise.all([
+          syncUsersAndSettings(true),
+          loadHistoryOnce(true)
+        ]);
         message("All records synced.");
       } catch (e) {
         message(e.message, "error");
@@ -2234,9 +2346,18 @@
       document.querySelectorAll(".bnav-btn").forEach(b => {
         b.classList.toggle("active", b.dataset.bnav === p);
       });
-      if (p === "users") renderUsers();
-      if (p === "deposits") renderDeposits();
-      if (p === "withdrawals") renderWithdrawals();
+      if (p === "users") {
+        syncUsersAndSettings(false);
+        renderUsers();
+      }
+      if (p === "deposits") {
+        loadHistoryOnce(false);
+        renderDeposits();
+      }
+      if (p === "withdrawals") {
+        loadHistoryOnce(false);
+        renderWithdrawals();
+      }
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
@@ -2645,6 +2766,7 @@
       document.querySelectorAll("[data-dfilter]").forEach(el => {
         el.classList.toggle("active", el.dataset.dfilter === f);
       });
+      if (f !== "pending") loadHistoryOnce(false);
       renderDeposits();
     }
 
@@ -2704,6 +2826,7 @@
       document.querySelectorAll("[data-wfilter]").forEach(el => {
         el.classList.toggle("active", el.dataset.wfilter === f);
       });
+      if (f !== "pending") loadHistoryOnce(false);
       renderWithdrawals();
     }
 
@@ -2775,14 +2898,17 @@
     async function saveSettings() {
       if (!(await customConfirm("Save these settings? Changes apply immediately in the user app.", "Save settings?", "Save"))) return;
       try {
-        await db.collection("settings").doc("general").set({
+        const nextSettings = {
           trc20Address: $("setTrc").value.trim(),
           minDeposit: Number($("setMinDeposit").value) || 0,
           minWithdraw: Number($("setMinWithdraw").value) || 0,
           withdrawalFee: Number($("setFee").value) || 0,
           referralPercent: Number($("setReferral").value) || 0,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
+        };
+        await db.collection("settings").doc("general").set(nextSettings, { merge: true });
+        settings = { ...settings, ...nextSettings, updatedAt: Date.now() };
+        saveAdminCache();
         message("Settings saved.");
       } catch (e) {
         message("Save failed: " + e.message, "error");
@@ -2964,13 +3090,15 @@
           isVerified: status === "approved",
           verifiedAt: status === "approved" ? firebase.firestore.FieldValue.serverTimestamp() : null
         });
-        const fresh = await db.collection("users").doc(id).get();
-        if (fresh.exists) {
-          const upd = { id, ...fresh.data() };
-          users = users.map(x => x.id === id ? upd : x);
-          openUser(id);
-          renderUsers();
-        }
+        const upd = {
+          ...u,
+          kyc: { ...u.kyc, status, reviewNote: note.trim(), reviewedAt: Date.now() },
+          isVerified: status === "approved"
+        };
+        users = users.map(x => x.id === id ? upd : x);
+        saveAdminCache();
+        openUser(id);
+        renderUsers();
         message(`KYC ${status}.`);
       } catch (e) {
         message("KYC review failed: " + e.message, "error");
@@ -2981,13 +3109,11 @@
       if (!(await customConfirm((val ? "Suspend" : "Restore") + " this user account?", "Confirm action?", val ? "Suspend" : "Restore", val ? "danger" : "primary"))) return;
       try {
         await db.collection("users").doc(id).update({ banned: val });
-        const fresh = await db.collection("users").doc(id).get();
-        if (fresh.exists) {
-          const upd = { id, ...fresh.data() };
-          users = users.map(x => x.id === id ? upd : x);
-        }
+        users = users.map(x => x.id === id ? { ...x, banned: val } : x);
+        saveAdminCache();
         message(val ? "Account suspended." : "Account restored.");
         openUser(id);
+        renderAll();
       } catch (e) {
         message(e.message, "error");
       }
@@ -3014,13 +3140,10 @@
       if (!(await customConfirm("Save these profile changes?", "Save profile?", "Save"))) return;
       try {
         await db.collection("users").doc(id).update(changes);
-        const fresh = await db.collection("users").doc(id).get();
-        if (fresh.exists) {
-          const upd = { id, ...fresh.data() };
-          users = users.map(x => x.id === id ? upd : x);
-          openUser(id);
-          renderUsers();
-        }
+        users = users.map(x => x.id === id ? { ...x, ...changes, adminUpdatedAt: Date.now() } : x);
+        saveAdminCache();
+        openUser(id);
+        renderUsers();
         message("User details saved.");
       } catch (e) {
         message("Save failed: " + e.message, "error");
@@ -3052,10 +3175,9 @@
         }
         await ref.delete();
         users = users.filter(x => x.id !== uid);
+        saveAdminCache();
         rootClear();
-        renderUsers();
-        renderDashboard();
-        fillTargets();
+        renderAll();
         message("User permanently deleted and blocked.");
       } catch (e) {
         const msg = String(e.code || e.message || "").toLowerCase();
@@ -3074,15 +3196,10 @@
             deletedBy: auth.currentUser?.email || "admin",
             adminNote: "Soft-deleted by admin"
           });
-          const fresh = await ref.get();
-          if (fresh.exists) {
-            const upd = { id: uid, ...fresh.data() };
-            users = users.map(x => x.id === uid ? upd : x);
-          }
+          users = users.map(x => x.id === uid ? { ...x, deleted: true, banned: true, availableBalance: 0, stakedBalance: 0, totalHash: 0 } : x);
+          saveAdminCache();
           rootClear();
-          renderUsers();
-          renderDashboard();
-          fillTargets();
+          renderAll();
           message("User soft-deleted.");
         } catch (e2) {
           message("Soft-delete failed: " + e2.message, "error");
@@ -3114,7 +3231,7 @@
                 <div><label class="field-label">Price ($)</label><input id="planPrice_${d.id}" type="number" step="0.01" value="${Number(p.price) || 0}" /></div>
                 <div><label class="field-label">Daily Profit ($)</label><input id="planDaily_${d.id}" type="number" step="0.01" value="${Number(p.dailyProfit ?? p.daily ?? 0) || 0}" /></div>
                 <div><label class="field-label">Total Return ($)</label><input id="planTotal_${d.id}" type="number" step="0.01" value="${Number(p.totalReturn ?? p.total ?? 0) || 0}" /></div>
-                <div><label class="field-label">Claimed Days</label><input id="planClaimed_${d.id}" type="number" min="0" max="15" value="${Number(p.claimedDays ?? p.claimed ?? 0) || 0}" /></div>
+                <div><label class="field-label">Claimed Days</label><input id="planClaimed_${d.id}" type="number" min="0" max="30" value="${Number(p.claimedDays ?? p.claimed ?? 0) || 0}" /></div>
                 <div>
                   <label class="field-label">Status</label>
                   <select id="planStatus_${d.id}">
@@ -3146,7 +3263,7 @@
       const status = $("planStatus_" + planId).value;
       if (!name) return message("Plan name required.", "error");
       if (![price, daily, total, claimed].every(Number.isFinite)) return message("Enter valid numbers.", "error");
-      if (!(await customConfirm(`Save changes for "${name}"?\nPrice $${price}, Daily $${daily}, Total $${total}, Claimed ${claimed}/15`, "Save plan?", "Save"))) return;
+      if (!(await customConfirm(`Save changes for "${name}"?\nPrice $${price}, Daily $${daily}, Total $${total}, Claimed ${claimed}`, "Save plan?", "Save"))) return;
       try {
         await db.collection("users").doc(uid).collection("activePlans").doc(planId).update({
           name, price, dailyProfit: daily, totalReturn: total, claimedDays: claimed, status
@@ -3164,8 +3281,8 @@
         const ref = db.collection("users").doc(uid).collection("activePlans").doc(planId);
         const snap = await ref.get();
         if (!snap.exists) return message("Plan not found.", "error");
-        const pd = snap.data(), price = Number(pd.price) || 0;
-        await ref.update({ status: "completed", claimedDays: 15 });
+        const pd = snap.data(), price = Number(pd.price) || 0, totalDays = Number(pd.days) || 30;
+        await ref.update({ status: "completed", claimedDays: totalDays });
         const ur = db.collection("users").doc(uid), us = await ur.get();
         if (us.exists) {
           const ud = us.data();
@@ -3176,16 +3293,16 @@
             const m = raw.match(/[0-9.]+/);
             if (m) th = Number(m[0]) || 0;
           }
-          await ur.update({
-            availableBalance: (Number(ud.availableBalance) || 0) + price,
-            stakedBalance: Math.max(0, (Number(ud.stakedBalance) || 0) - price),
-            totalHash: Math.max(0, (Number(ud.totalHash) || 0) - th)
-          });
+          const nextAvail = (Number(ud.availableBalance) || 0) + price;
+          const nextStaked = Math.max(0, (Number(ud.stakedBalance) || 0) - price);
+          const nextHash = Math.max(0, (Number(ud.totalHash) || 0) - th);
+          await ur.update({ availableBalance: nextAvail, stakedBalance: nextStaked, totalHash: nextHash });
+          users = users.map(x => x.id === uid ? { ...x, availableBalance: nextAvail, stakedBalance: nextStaked, totalHash: nextHash } : x);
+          saveAdminCache();
         }
         message("Plan completed and stake returned.");
         loadUserPlans(uid);
-        renderUsers();
-        renderDashboard();
+        renderAll();
       } catch (e) {
         message("Complete failed: " + e.message, "error");
       }
@@ -3210,15 +3327,14 @@
         try {
           await db.collection("users").doc(uid).collection("activePlans").doc(planId).delete();
           const ur = db.collection("users").doc(uid), us = await ur.get();
-          if (us.exists) await ur.update({ stakedBalance: Math.max(0, (Number(us.data().stakedBalance) || 0) - price) });
-          const f = await ur.get();
-          if (f.exists) {
-            const upd = { id: uid, ...f.data() };
-            users = users.map(x => x.id === uid ? upd : x);
+          if (us.exists) {
+            const nextStaked = Math.max(0, (Number(us.data().stakedBalance) || 0) - price);
+            await ur.update({ stakedBalance: nextStaked });
+            users = users.map(x => x.id === uid ? { ...x, stakedBalance: nextStaked } : x);
+            saveAdminCache();
           }
           openUser(uid);
-          renderUsers();
-          renderDashboard();
+          renderAll();
           message("Plan deleted (no stake returned).");
         } catch (e) {
           message("Delete plan failed: " + e.message, "error");
@@ -3238,20 +3354,15 @@
             const m = raw.match(/[0-9.]+/);
             if (m) th = Number(m[0]) || 0;
           }
-          await ur.update({
-            availableBalance: (Number(ud.availableBalance) || 0) + price,
-            stakedBalance: Math.max(0, (Number(ud.stakedBalance) || 0) - price),
-            totalHash: Math.max(0, (Number(ud.totalHash) || 0) - th)
-          });
-        }
-        const fresh = await ur.get();
-        if (fresh.exists) {
-          const upd = { id: uid, ...fresh.data() };
-          users = users.map(x => x.id === uid ? upd : x);
+          const nextAvail = (Number(ud.availableBalance) || 0) + price;
+          const nextStaked = Math.max(0, (Number(ud.stakedBalance) || 0) - price);
+          const nextHash = Math.max(0, (Number(ud.totalHash) || 0) - th);
+          await ur.update({ availableBalance: nextAvail, stakedBalance: nextStaked, totalHash: nextHash });
+          users = users.map(x => x.id === uid ? { ...x, availableBalance: nextAvail, stakedBalance: nextStaked, totalHash: nextHash } : x);
+          saveAdminCache();
         }
         openUser(uid);
-        renderUsers();
-        renderDashboard();
+        renderAll();
         message("Plan deleted and $" + price + " stake returned.");
       } catch (e) {
         message("Delete plan failed: " + e.message, "error");
@@ -3288,14 +3399,10 @@
         if (next < 0) return message("Balance cannot go below $0.", "error");
         await ref.update({ availableBalance: next });
         closeBalanceModal();
-        const fresh = await ref.get();
-        if (fresh.exists) {
-          const upd = { id, ...fresh.data() };
-          users = users.map(x => x.id === id ? upd : x);
-          openUser(id);
-          renderUsers();
-          renderDashboard();
-        }
+        users = users.map(x => x.id === id ? { ...x, availableBalance: next } : x);
+        saveAdminCache();
+        openUser(id);
+        renderAll();
         message("Balance updated.");
       } catch (e) {
         message("Balance update failed: " + e.message, "error");
@@ -3331,14 +3438,10 @@
         if (next < 0) return message("Staked cannot go below $0.", "error");
         await ref.update({ stakedBalance: next });
         closeStakedModal();
-        const fresh = await ref.get();
-        if (fresh.exists) {
-          const upd = { id, ...fresh.data() };
-          users = users.map(x => x.id === id ? upd : x);
-          openUser(id);
-          renderUsers();
-          renderDashboard();
-        }
+        users = users.map(x => x.id === id ? { ...x, stakedBalance: next } : x);
+        saveAdminCache();
+        openUser(id);
+        renderAll();
         message("Staked updated.");
       } catch (e) {
         message("Staked update failed: " + e.message, "error");
@@ -3350,6 +3453,7 @@
       if (!d || !d.userId) return message("Deposit is missing its user ID.", "error");
       if (!(await customConfirm("Credit this verified deposit to the user's Available balance?", "Approve deposit?", "Approve"))) return;
       try {
+        let newBal = null;
         await db.runTransaction(async tx => {
           const dr = db.collection("deposits").doc(id);
           const ur = db.collection("users").doc(d.userId);
@@ -3359,9 +3463,14 @@
           if (!us.exists) throw Error("User record not found.");
           const amt = Number(ds.data().amount);
           if (!Number.isFinite(amt) || amt <= 0) throw Error("Invalid deposit amount.");
-          tx.update(ur, { availableBalance: (Number(us.data().availableBalance) || 0) + amt });
+          newBal = (Number(us.data().availableBalance) || 0) + amt;
+          tx.update(ur, { availableBalance: newBal });
           tx.update(dr, { status: "approved", reviewedAt: firebase.firestore.FieldValue.serverTimestamp() });
         });
+        deposits = deposits.map(x => x.id === id ? { ...x, status: "approved", reviewedAt: Date.now() } : x);
+        if (newBal !== null) users = users.map(x => x.id === d.userId ? { ...x, availableBalance: newBal } : x);
+        saveAdminCache();
+        renderAll();
         message("Deposit approved.");
       } catch (e) {
         message("Approval failed: " + e.message, "error");
@@ -3375,6 +3484,9 @@
           status: "rejected",
           reviewedAt: firebase.firestore.FieldValue.serverTimestamp()
         });
+        deposits = deposits.map(x => x.id === id ? { ...x, status: "rejected", reviewedAt: Date.now() } : x);
+        saveAdminCache();
+        renderAll();
         message("Deposit rejected.");
       } catch (e) {
         message("Reject failed: " + e.message, "error");
@@ -3388,6 +3500,9 @@
           status: "completed",
           completedAt: firebase.firestore.FieldValue.serverTimestamp()
         });
+        withdrawals = withdrawals.map(x => x.id === id ? { ...x, status: "completed", completedAt: Date.now() } : x);
+        saveAdminCache();
+        renderAll();
         message("Withdrawal marked as paid.");
       } catch (e) {
         message("Update failed: " + e.message, "error");
@@ -3399,6 +3514,7 @@
       if (!d || !d.userId) return message("Withdrawal is missing its user ID.", "error");
       if (!(await customConfirm("Reject this payout and refund the reserved amount to Available balance?", "Reject + refund?", "Reject + Refund", "danger"))) return;
       try {
+        let newBal = null;
         await db.runTransaction(async tx => {
           const wr = db.collection("withdrawals").doc(id);
           const ur = db.collection("users").doc(d.userId);
@@ -3406,9 +3522,14 @@
           const us = await tx.get(ur);
           if (!ws.exists || ws.data().status !== "pending") throw Error("Withdrawal is no longer pending.");
           if (!us.exists) throw Error("User record not found.");
-          tx.update(ur, { availableBalance: (Number(us.data().availableBalance) || 0) + Number(ws.data().amount || 0) });
+          newBal = (Number(us.data().availableBalance) || 0) + Number(ws.data().amount || 0);
+          tx.update(ur, { availableBalance: newBal });
           tx.update(wr, { status: "rejected", refundedAt: firebase.firestore.FieldValue.serverTimestamp() });
         });
+        withdrawals = withdrawals.map(x => x.id === id ? { ...x, status: "rejected", refundedAt: Date.now() } : x);
+        if (newBal !== null) users = users.map(x => x.id === d.userId ? { ...x, availableBalance: newBal } : x);
+        saveAdminCache();
+        renderAll();
         message("Withdrawal rejected and refunded.");
       } catch (e) {
         message("Refund failed: " + e.message, "error");
