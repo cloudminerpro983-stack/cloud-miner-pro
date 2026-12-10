@@ -4060,11 +4060,14 @@ window.__showConfirmCard = function(plan){
 
   document.addEventListener("click", () => {
     setTimeout(() => {
-      window.__cmActiveTab = getActiveTabLabel();
+      const prevTab = window.__cmActiveTab;
+      const nextTab = getActiveTabLabel();
+      window.__cmActiveTab = nextTab;
       reportScrollTop();
       if (findWalletContainer()) {
+        const freshMount = !document.getElementById("cm-wallet-pending-section");
         renderWalletPending();
-        syncPendingFromServer(true);
+        syncPendingFromServer(freshMount || (nextTab === "Wallet" && prevTab !== "Wallet"));
       }
     }, 80);
   }, true);
